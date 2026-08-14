@@ -4,14 +4,12 @@ import asyncio
 from collections.abc import Callable, Generator
 from copy import deepcopy
 from dataclasses import asdict
-from io import BytesIO
 import logging
 import pathlib
 import tempfile
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, Mock, PropertyMock, patch
 
-from PIL import Image
 import pytest
 from roborock import (
     CleaningMode,
@@ -172,17 +170,9 @@ def create_b01_q7_trait() -> Mock:
     b01_trait.map.current_map_id = 1
     b01_trait.map.refresh = AsyncMock()
     b01_trait.map_content = Mock()
-    b01_trait.map_content.image_content = create_test_png()
+    b01_trait.map_content.image_content = b"\x89PNG\r\n\x1a\nq7-map"
     b01_trait.map_content.refresh = AsyncMock()
     return b01_trait
-
-
-def create_test_png(color: tuple[int, int, int] = (0, 0, 0)) -> bytes:
-    """Create a tiny synthetic PNG for map image tests."""
-    image = Image.new("RGB", (2, 2), color)
-    output = BytesIO()
-    image.save(output, format="PNG")
-    return output.getvalue()
 
 
 def attach_update_listeners(trait: Mock) -> Callable[[], None]:

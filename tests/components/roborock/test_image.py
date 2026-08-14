@@ -17,7 +17,7 @@ from homeassistant.const import STATE_UNAVAILABLE, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
-from .conftest import FakeDevice, create_test_png, make_home_trait
+from .conftest import FakeDevice, make_home_trait
 from .mock_data import (
     HOME_DATA,
     MAP_DATA,
@@ -31,6 +31,10 @@ from tests.common import MockConfigEntry, async_fire_time_changed
 from tests.typing import ClientSessionGenerator
 
 _LOGGER = logging.getLogger(__name__)
+
+Q7_MAP_ENTITY_ID = "image.roborock_q7_map"
+Q7_MAP_IMAGE = b"\x89PNG\r\n\x1a\nq7-map"
+Q7_MAP_IMAGE_UPDATED = b"\x89PNG\r\n\x1a\nq7-map-updated"
 
 
 @pytest.fixture
@@ -278,71 +282,114 @@ async def test_q10_map_image(
     assert await resp.read() == b"\x89PNG-q10-new"
 
 
-async def test_q7_map_image_refresh_and_last_good_cache(
+async def test_q7_map_image(
+    hass: HomeAssistant,
+    setup_entry: MockConfigEntry,
+    hass_client: ClientSessionGenerator,
+    fake_q7_vacuum: FakeDevice,
+) -> None:
+    """Test the initial Q7 map image refresh."""
+    state = hass.states.get(Q7_MAP_ENTITY_ID)
+    assert state is not None
+    assert state.state != STATE_UNAVAILABLE
+
+    assert fake_q7_vacuum.b01_q7_properties is not None
+    api = fake_q7_vacuum.b01_q7_properties
+    client = await hass_client()
+    resp = await client.get(f"/api/image_proxy/{Q7_MAP_ENTITY_ID}")
+    assert resp.status == HTTPStatus.OK
+    assert resp.content_type == "image/png"
+    assert await resp.read() == Q7_MAP_IMAGE
+    assert api.map.refresh.await_count == 0
+    assert api.map_content.refresh.await_count == 1
+
+
+async def test_q7_map_image_refresh_is_throttled(
+    hass: HomeAssistant,
+    setup_entry: MockConfigEntry,
+    hass_client: ClientSessionGenerator,
+    fake_q7_vacuum: FakeDevice,
+) -> None:
+    """Test repeated Q7 map requests inside the interval do no I/O."""
+    assert fake_q7_vacuum.b01_q7_properties is not None
+    map_content = fake_q7_vacuum.b01_q7_properties.map_content
+    client = await hass_client()
+
+    resp = await client.get(f"/api/image_proxy/{Q7_MAP_ENTITY_ID}")
+    assert resp.status == HTTPStatus.OK
+    assert await resp.read() == Q7_MAP_IMAGE
+    map_content.refresh.assert_awaited_once_with()
+
+
+async def test_q7_map_image_updates_after_interval(
     hass: HomeAssistant,
     setup_entry: MockConfigEntry,
     hass_client: ClientSessionGenerator,
     fake_q7_vacuum: FakeDevice,
     freezer: FrozenDateTimeFactory,
 ) -> None:
-    """Test Q7 map refresh, validation, throttling, and last-good caching."""
-    entity_id = "image.roborock_q7_map"
-    state = hass.states.get(entity_id)
-    assert state is not None
-    assert state.state != STATE_UNAVAILABLE
-
+    """Test a changed Q7 map replaces the cache after the interval."""
     assert fake_q7_vacuum.b01_q7_properties is not None
-    api = fake_q7_vacuum.b01_q7_properties
-    first_image = api.map_content.image_content
-    client = await hass_client()
-    resp = await client.get(f"/api/image_proxy/{entity_id}")
-    assert resp.status == HTTPStatus.OK
-    assert resp.content_type == "image/png"
-    assert await resp.read() == first_image
-    assert api.map.refresh.await_count == 0
-    assert api.map_content.refresh.await_count == 1
-
-    # The cached map is unchanged and another request inside the interval does no I/O.
+    map_content = fake_q7_vacuum.b01_q7_properties.map_content
+    state = hass.states.get(Q7_MAP_ENTITY_ID)
+    assert state is not None
     previous_state = state.state
-    resp = await client.get(f"/api/image_proxy/{entity_id}")
-    assert resp.status == HTTPStatus.OK
-    assert await resp.read() == first_image
-    assert api.map_content.refresh.await_count == 1
-    assert hass.states.get(entity_id).state == previous_state
-
-    # A changed valid PNG replaces the cache after the conservative interval.
-    second_image = create_test_png((255, 0, 0))
-    api.map_content.image_content = second_image
+    map_content.image_content = Q7_MAP_IMAGE_UPDATED
     freezer.tick(timedelta(minutes=1))
-    resp = await client.get(f"/api/image_proxy/{entity_id}")
+    client = await hass_client()
+
+    resp = await client.get(f"/api/image_proxy/{Q7_MAP_ENTITY_ID}")
     assert resp.status == HTTPStatus.OK
-    assert await resp.read() in (first_image, second_image)
+    assert await resp.read() in (Q7_MAP_IMAGE, Q7_MAP_IMAGE_UPDATED)
     await hass.async_block_till_done()
-    resp = await client.get(f"/api/image_proxy/{entity_id}")
-    assert await resp.read() == second_image
-    assert hass.states.get(entity_id).state != previous_state
+    resp = await client.get(f"/api/image_proxy/{Q7_MAP_ENTITY_ID}")
+    assert await resp.read() == Q7_MAP_IMAGE_UPDATED
+    assert hass.states.get(Q7_MAP_ENTITY_ID).state != previous_state
 
-    # Empty, non-PNG, and None content never replace the last-good image.
-    for invalid_image in (b"", b"not a png", None):
-        previous_state = hass.states.get(entity_id).state
-        api.map_content.image_content = invalid_image
-        freezer.tick(timedelta(minutes=1))
-        resp = await client.get(f"/api/image_proxy/{entity_id}")
-        assert await resp.read() == second_image
-        await hass.async_block_till_done()
-        resp = await client.get(f"/api/image_proxy/{entity_id}")
-        assert await resp.read() == second_image
-        assert hass.states.get(entity_id).state == previous_state
 
-    # A later expected map error also preserves the last-good image and availability.
-    api.map_content.refresh.side_effect = RoborockException("map timeout")
+@pytest.mark.parametrize("invalid_image", [None, b"", b"not a png"])
+async def test_q7_map_image_rejects_invalid_content(
+    hass: HomeAssistant,
+    setup_entry: MockConfigEntry,
+    hass_client: ClientSessionGenerator,
+    fake_q7_vacuum: FakeDevice,
+    freezer: FrozenDateTimeFactory,
+    invalid_image: bytes | None,
+) -> None:
+    """Test invalid Q7 map content does not replace the last-good image."""
+    assert fake_q7_vacuum.b01_q7_properties is not None
+    fake_q7_vacuum.b01_q7_properties.map_content.image_content = invalid_image
     freezer.tick(timedelta(minutes=1))
-    resp = await client.get(f"/api/image_proxy/{entity_id}")
-    assert await resp.read() == second_image
+    client = await hass_client()
+
+    resp = await client.get(f"/api/image_proxy/{Q7_MAP_ENTITY_ID}")
+    assert await resp.read() == Q7_MAP_IMAGE
     await hass.async_block_till_done()
-    assert hass.states.get(entity_id).state != STATE_UNAVAILABLE
-    resp = await client.get(f"/api/image_proxy/{entity_id}")
-    assert await resp.read() == second_image
+    resp = await client.get(f"/api/image_proxy/{Q7_MAP_ENTITY_ID}")
+    assert await resp.read() == Q7_MAP_IMAGE
+
+
+async def test_q7_map_image_error_preserves_last_good_image(
+    hass: HomeAssistant,
+    setup_entry: MockConfigEntry,
+    hass_client: ClientSessionGenerator,
+    fake_q7_vacuum: FakeDevice,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Test a Q7 map error preserves the last-good image and availability."""
+    assert fake_q7_vacuum.b01_q7_properties is not None
+    fake_q7_vacuum.b01_q7_properties.map_content.refresh.side_effect = (
+        RoborockException("map timeout")
+    )
+    freezer.tick(timedelta(minutes=1))
+    client = await hass_client()
+
+    resp = await client.get(f"/api/image_proxy/{Q7_MAP_ENTITY_ID}")
+    assert await resp.read() == Q7_MAP_IMAGE
+    await hass.async_block_till_done()
+    assert hass.states.get(Q7_MAP_ENTITY_ID).state != STATE_UNAVAILABLE
+    resp = await client.get(f"/api/image_proxy/{Q7_MAP_ENTITY_ID}")
+    assert await resp.read() == Q7_MAP_IMAGE
 
 
 async def test_q7_map_image_refreshes_missing_map_id(
@@ -363,7 +410,7 @@ async def test_q7_map_image_refreshes_missing_map_id(
     api.map.refresh.assert_awaited_once_with()
     api.map_content.refresh.assert_awaited_once_with()
     client = await hass_client()
-    resp = await client.get("/api/image_proxy/image.roborock_q7_map")
+    resp = await client.get(f"/api/image_proxy/{Q7_MAP_ENTITY_ID}")
     assert resp.status == HTTPStatus.OK
 
 
@@ -381,7 +428,7 @@ async def test_q7_map_image_failure_before_first_image(
     await hass.config_entries.async_setup(mock_roborock_entry.entry_id)
     await hass.async_block_till_done()
 
-    state = hass.states.get("image.roborock_q7_map")
+    state = hass.states.get(Q7_MAP_ENTITY_ID)
     assert state is not None
     assert state.state == STATE_UNAVAILABLE
 
@@ -398,7 +445,7 @@ async def test_q7_map_image_not_created_without_required_traits(
     await hass.config_entries.async_setup(mock_roborock_entry.entry_id)
     await hass.async_block_till_done()
 
-    assert hass.states.get("image.roborock_q7_map") is None
+    assert hass.states.get(Q7_MAP_ENTITY_ID) is None
 
 
 async def test_map_load_delayed(

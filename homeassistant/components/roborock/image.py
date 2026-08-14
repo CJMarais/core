@@ -37,7 +37,7 @@ _LOGGER = logging.getLogger(__name__)
 PARALLEL_UPDATES = 0
 
 Q7_MAP_REFRESH_INTERVAL = timedelta(minutes=1)
-PNG_MAGIC = b"\x89PNG"
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
 
 async def async_setup_entry(
