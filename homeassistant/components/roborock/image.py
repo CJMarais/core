@@ -1,9 +1,11 @@
 """Support for Roborock image."""
 
-from datetime import datetime
+import asyncio
+from datetime import datetime, timedelta
 import logging
 from typing import override
 
+from roborock import RoborockException
 from roborock.devices.traits.v1.home import HomeTrait
 from roborock.devices.traits.v1.map_content import MapContent
 
@@ -18,16 +20,24 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.util import dt as dt_util
 
 from .coordinator import (
+    RoborockB01Q7UpdateCoordinator,
     RoborockB01Q10UpdateCoordinator,
     RoborockConfigEntry,
     RoborockCoordinatorType,
     RoborockDataUpdateCoordinator,
 )
-from .entity import RoborockCoordinatedEntityB01Q10, RoborockCoordinatedEntityV1
+from .entity import (
+    RoborockCoordinatedEntityB01Q7,
+    RoborockCoordinatedEntityB01Q10,
+    RoborockCoordinatedEntityV1,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
 PARALLEL_UPDATES = 0
+
+Q7_MAP_REFRESH_INTERVAL = timedelta(minutes=1)
+PNG_MAGIC = b"\x89PNG"
 
 
 async def async_setup_entry(
@@ -85,6 +95,13 @@ async def async_setup_entry(
                     async_update_map_entities
                 )
             )
+        elif isinstance(coordinator, RoborockB01Q7UpdateCoordinator):
+            api = coordinator.api
+            if (
+                getattr(api, "map", None) is not None
+                and getattr(api, "map_content", None) is not None
+            ):
+                async_add_entities([RoborockMapQ7(coordinator)])
         elif isinstance(coordinator, RoborockB01Q10UpdateCoordinator):
             async_add_entities([RoborockMapQ10(coordinator)])
 
@@ -166,6 +183,83 @@ class RoborockMap(RoborockCoordinatedEntityV1, ImageEntity):
         if (map_content := self._map_content) is None:
             raise HomeAssistantError("Map flag not found in coordinator maps")
         return map_content.image_content
+
+
+class RoborockMapQ7(RoborockCoordinatedEntityB01Q7, ImageEntity):
+    """Representation of the current map rendered by a Q7 device."""
+
+    _attr_content_type = "image/png"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_translation_key = "map"
+
+    def __init__(self, coordinator: RoborockB01Q7UpdateCoordinator) -> None:
+        """Initialize a Roborock Q7 map."""
+        RoborockCoordinatedEntityB01Q7.__init__(
+            self, f"map_{coordinator.duid_slug}", coordinator
+        )
+        ImageEntity.__init__(self, coordinator.hass)
+        self._map_trait = coordinator.api.map
+        self._map_content_trait = coordinator.api.map_content
+        self._cached_map: bytes | None = None
+        self._last_refresh_attempt: datetime | None = None
+        self._refresh_lock = asyncio.Lock()
+
+    @property
+    @override
+    def available(self) -> bool:
+        """Return whether a valid map has been cached."""
+        return super().available and self._cached_map is not None
+
+    @override
+    async def async_added_to_hass(self) -> None:
+        """Fetch the first map without failing platform setup on map errors."""
+        await super().async_added_to_hass()
+        await self._async_refresh_map()
+
+    def _refresh_due(self) -> bool:
+        """Return whether another map request may be attempted."""
+        return self._last_refresh_attempt is None or (
+            dt_util.utcnow() - self._last_refresh_attempt >= Q7_MAP_REFRESH_INTERVAL
+        )
+
+    async def _async_refresh_map(self) -> None:
+        """Refresh and cache a valid map while preserving the last-good image."""
+        if not self._refresh_due():
+            return
+        async with self._refresh_lock:
+            if not self._refresh_due():
+                return
+            self._last_refresh_attempt = dt_util.utcnow()
+            try:
+                if self._map_trait.current_map_id is None:
+                    await self._map_trait.refresh()
+                await self._map_content_trait.refresh()
+            except RoborockException as err:
+                _LOGGER.debug("Failed to refresh Q7 map: %s", err)
+                return
+
+            image_content = self._map_content_trait.image_content
+            if not isinstance(image_content, bytes) or not image_content.startswith(
+                PNG_MAGIC
+            ):
+                _LOGGER.warning("Ignoring invalid PNG returned for Q7 map")
+                return
+            if image_content == self._cached_map:
+                return
+            self._cached_map = image_content
+            self._attr_image_last_updated = dt_util.utcnow()
+            self.async_write_ha_state()
+
+    @override
+    async def async_image(self) -> bytes | None:
+        """Return the last-good image and refresh conservatively on demand."""
+        if self._cached_map is None:
+            await self._async_refresh_map()
+        elif self._refresh_due() and not self._refresh_lock.locked():
+            self.hass.async_create_task(
+                self._async_refresh_map(), name=f"Refresh {self.entity_id} map"
+            )
+        return self._cached_map
 
 
 class RoborockMapQ10(RoborockCoordinatedEntityB01Q10, ImageEntity):
