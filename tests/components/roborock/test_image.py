@@ -433,19 +433,22 @@ async def test_q7_map_image_failure_before_first_image(
     assert state.state == STATE_UNAVAILABLE
 
 
-async def test_q7_map_image_not_created_without_required_traits(
+async def test_q7_map_image_created_before_required_traits_are_available(
     hass: HomeAssistant,
     mock_roborock_entry: MockConfigEntry,
     fake_q7_vacuum: FakeDevice,
 ) -> None:
-    """Test no Q7 image entity is created without map-content capability."""
+    """Test the Q7 image entity is registered before map traits are available."""
     assert fake_q7_vacuum.b01_q7_properties is not None
+    fake_q7_vacuum.b01_q7_properties.map = None
     fake_q7_vacuum.b01_q7_properties.map_content = None
 
     await hass.config_entries.async_setup(mock_roborock_entry.entry_id)
     await hass.async_block_till_done()
 
-    assert hass.states.get(Q7_MAP_ENTITY_ID) is None
+    state = hass.states.get(Q7_MAP_ENTITY_ID)
+    assert state is not None
+    assert state.state == STATE_UNAVAILABLE
 
 
 async def test_map_load_delayed(
