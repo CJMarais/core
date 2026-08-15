@@ -1,9 +1,11 @@
 """Support for Roborock image."""
 
 import asyncio
+from collections.abc import Mapping
+from copy import deepcopy
 from datetime import datetime, timedelta
 import logging
-from typing import override
+from typing import Any, override
 
 from roborock import RoborockException
 from roborock.devices.traits.v1.home import HomeTrait
@@ -38,6 +40,7 @@ PARALLEL_UPDATES = 0
 
 Q7_MAP_REFRESH_INTERVAL = timedelta(minutes=1)
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+Q7_MAP_CARD_ATTRIBUTES = ("calibration_points", "rooms")
 
 
 async def async_setup_entry(
@@ -194,8 +197,15 @@ class RoborockMapQ7(RoborockCoordinatedEntityB01Q7, ImageEntity):
         )
         ImageEntity.__init__(self, coordinator.hass)
         self._cached_map: bytes | None = None
+        self._cached_map_attributes: dict[str, Any] = {}
         self._last_refresh_attempt: datetime | None = None
         self._refresh_lock = asyncio.Lock()
+
+    @property
+    @override
+    def extra_state_attributes(self) -> Mapping[str, Any]:
+        """Return metadata used by compatible vacuum map cards."""
+        return self._cached_map_attributes
 
     @property
     @override
@@ -252,10 +262,15 @@ class RoborockMapQ7(RoborockCoordinatedEntityB01Q7, ImageEntity):
             ):
                 _LOGGER.warning("Ignoring invalid PNG returned for Q7 map")
                 return
-            if image_content == self._cached_map:
+            map_attributes = _q7_map_card_attributes(map_content_trait.map_data)
+            image_changed = image_content != self._cached_map
+            attributes_changed = map_attributes != self._cached_map_attributes
+            if not image_changed and not attributes_changed:
                 return
             self._cached_map = image_content
-            self._attr_image_last_updated = dt_util.utcnow()
+            self._cached_map_attributes = map_attributes
+            if image_changed:
+                self._attr_image_last_updated = dt_util.utcnow()
             self.async_write_ha_state()
 
     @override
@@ -268,6 +283,18 @@ class RoborockMapQ7(RoborockCoordinatedEntityB01Q7, ImageEntity):
                 self._async_refresh_map(), name=f"Refresh {self.entity_id} map"
             )
         return self._cached_map
+
+
+def _q7_map_card_attributes(map_data: Any) -> dict[str, Any]:
+    """Extract only supported map-card attributes from parsed map data."""
+    additional_parameters = getattr(map_data, "additional_parameters", None)
+    if not isinstance(additional_parameters, Mapping):
+        return {}
+    return {
+        key: deepcopy(additional_parameters[key])
+        for key in Q7_MAP_CARD_ATTRIBUTES
+        if key in additional_parameters
+    }
 
 
 class RoborockMapQ10(RoborockCoordinatedEntityB01Q10, ImageEntity):

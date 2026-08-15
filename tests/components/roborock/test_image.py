@@ -302,6 +302,40 @@ async def test_q7_map_image(
     assert await resp.read() == Q7_MAP_IMAGE
     assert api.map.refresh.await_count == 0
     assert api.map_content.refresh.await_count == 1
+    assert (
+        state.attributes["calibration_points"]
+        == (api.map_content.map_data.additional_parameters["calibration_points"])
+    )
+    assert (
+        state.attributes["rooms"]
+        == (api.map_content.map_data.additional_parameters["rooms"])
+    )
+    assert "private_debug_data" not in state.attributes
+
+
+async def test_q7_map_image_updates_map_card_attributes(
+    hass: HomeAssistant,
+    setup_entry: MockConfigEntry,
+    fake_q7_vacuum: FakeDevice,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Test map-card metadata updates even when PNG bytes are unchanged."""
+    assert fake_q7_vacuum.b01_q7_properties is not None
+    map_content = fake_q7_vacuum.b01_q7_properties.map_content
+    state = hass.states.get(Q7_MAP_ENTITY_ID)
+    assert state is not None
+    previous_state = state.state
+    map_content.map_data.additional_parameters["rooms"][42]["name"] = "Dining"
+    freezer.tick(timedelta(minutes=1))
+
+    coordinator = setup_entry.runtime_data.b01_q7[0]
+    coordinator.async_set_updated_data(coordinator.data)
+    await hass.async_block_till_done()
+
+    state = hass.states.get(Q7_MAP_ENTITY_ID)
+    assert state is not None
+    assert state.state == previous_state
+    assert state.attributes["rooms"][42]["name"] == "Dining"
 
 
 async def test_q7_map_image_refresh_is_throttled(

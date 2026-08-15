@@ -171,6 +171,42 @@ def create_b01_q7_trait() -> Mock:
     b01_trait.map.refresh = AsyncMock()
     b01_trait.map_content = Mock()
     b01_trait.map_content.image_content = b"\x89PNG\r\n\x1a\nq7-map"
+    b01_trait.map_content.map_data = Mock(
+        additional_parameters={
+            "calibration_points": [
+                {
+                    "vacuum": {"x": 10.0, "y": 20.0},
+                    "map": {"x": 0, "y": 8},
+                },
+                {
+                    "vacuum": {"x": 11.5, "y": 20.0},
+                    "map": {"x": 12, "y": 8},
+                },
+                {
+                    "vacuum": {"x": 10.0, "y": 21.0},
+                    "map": {"x": 0, "y": 0},
+                },
+            ],
+            "rooms": {
+                42: {
+                    "name": "Kitchen",
+                    "x": 10.5,
+                    "y": 20.5,
+                    "x0": 10.0,
+                    "y0": 20.0,
+                    "x1": 11.0,
+                    "y1": 21.0,
+                    "outline": [
+                        [10.0, 20.0],
+                        [11.0, 20.0],
+                        [11.0, 21.0],
+                        [10.0, 21.0],
+                    ],
+                }
+            },
+            "private_debug_data": "not exposed",
+        }
+    )
     b01_trait.map_content.refresh = AsyncMock()
     return b01_trait
 
