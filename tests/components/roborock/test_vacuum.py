@@ -699,6 +699,7 @@ def fake_q7_vacuum_api_fixture(
         api.return_to_dock.side_effect = send_message_exception
         api.find_me.side_effect = send_message_exception
         api.set_fan_speed.side_effect = send_message_exception
+        api.clean_segments.side_effect = send_message_exception
         api.send.side_effect = send_message_exception
     return api
 
@@ -715,6 +716,103 @@ async def test_q7_registry_entries(
 
     device_entry = device_registry.async_get(entity_entry.device_id)
     assert device_entry is not None
+
+
+async def test_q7_get_segments(
+    hass: HomeAssistant,
+    setup_entry: MockConfigEntry,
+    hass_ws_client: WebSocketGenerator,
+) -> None:
+    """Test Q7 rooms are exposed through the vacuum segment API."""
+    client = await hass_ws_client(hass)
+    await client.send_json_auto_id(
+        {"type": "vacuum/get_segments", "entity_id": Q7_ENTITY_ID}
+    )
+
+    msg = await client.receive_json()
+
+    assert msg["success"]
+    assert msg["result"] == {
+        "segments": [
+            {"id": "42", "name": "Kitchen", "group": None},
+            {"id": "43", "name": "Dining Room", "group": None},
+        ]
+    }
+
+
+async def test_q7_get_segments_no_map(
+    hass: HomeAssistant,
+    setup_entry: MockConfigEntry,
+    fake_q7_vacuum: FakeDevice,
+    hass_ws_client: WebSocketGenerator,
+) -> None:
+    """Test Q7 segment discovery before a map has been received."""
+    assert fake_q7_vacuum.b01_q7_properties is not None
+    fake_q7_vacuum.b01_q7_properties.map_content.map_data = None
+    client = await hass_ws_client(hass)
+    await client.send_json_auto_id(
+        {"type": "vacuum/get_segments", "entity_id": Q7_ENTITY_ID}
+    )
+
+    msg = await client.receive_json()
+
+    assert msg["success"]
+    assert msg["result"] == {"segments": []}
+
+
+async def test_q7_clean_segments(
+    hass: HomeAssistant,
+    setup_entry: MockConfigEntry,
+    entity_registry: er.EntityRegistry,
+    q7_vacuum_api: Mock,
+) -> None:
+    """Test cleaning an HA area forwards its Q7 room ids."""
+    entity_registry.async_update_entity_options(
+        Q7_ENTITY_ID,
+        VACUUM_DOMAIN,
+        {
+            "area_mapping": {"kitchen": ["42"]},
+            "last_seen_segments": [
+                {"id": "42", "name": "Kitchen", "group": None},
+                {"id": "43", "name": "Dining Room", "group": None},
+            ],
+        },
+    )
+
+    await hass.services.async_call(
+        VACUUM_DOMAIN,
+        SERVICE_CLEAN_AREA,
+        {ATTR_ENTITY_ID: Q7_ENTITY_ID, "cleaning_area_id": ["kitchen"]},
+        blocking=True,
+    )
+
+    assert q7_vacuum_api.clean_segments.call_args == call([42])
+
+
+@pytest.mark.parametrize("send_message_exception", [RoborockException()])
+async def test_q7_clean_segments_failed(
+    hass: HomeAssistant,
+    setup_entry: MockConfigEntry,
+    entity_registry: er.EntityRegistry,
+    q7_vacuum_api: Mock,
+) -> None:
+    """Test a Q7 room-clean failure becomes a Home Assistant error."""
+    entity_registry.async_update_entity_options(
+        Q7_ENTITY_ID,
+        VACUUM_DOMAIN,
+        {
+            "area_mapping": {"kitchen": ["42"]},
+            "last_seen_segments": [{"id": "42", "name": "Kitchen", "group": None}],
+        },
+    )
+
+    with pytest.raises(HomeAssistantError):
+        await hass.services.async_call(
+            VACUUM_DOMAIN,
+            SERVICE_CLEAN_AREA,
+            {ATTR_ENTITY_ID: Q7_ENTITY_ID, "cleaning_area_id": ["kitchen"]},
+            blocking=True,
+        )
 
 
 @pytest.mark.parametrize(

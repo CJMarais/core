@@ -7,6 +7,7 @@ from dataclasses import asdict
 import logging
 import pathlib
 import tempfile
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, Mock, PropertyMock, patch
 
@@ -172,6 +173,10 @@ def create_b01_q7_trait() -> Mock:
     b01_trait.map_content = Mock()
     b01_trait.map_content.image_content = b"\x89PNG\r\n\x1a\nq7-map"
     b01_trait.map_content.map_data = Mock(
+        rooms={
+            42: SimpleNamespace(number=42, name="Kitchen"),
+            43: SimpleNamespace(number=43, name="Dining Room"),
+        },
         additional_parameters={
             "calibration_points": [
                 {
@@ -205,7 +210,7 @@ def create_b01_q7_trait() -> Mock:
                 }
             },
             "private_debug_data": "not exposed",
-        }
+        },
     )
     b01_trait.map_content.refresh = AsyncMock()
     return b01_trait

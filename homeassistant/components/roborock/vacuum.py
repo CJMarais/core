@@ -396,6 +396,7 @@ class RoborockQ7Vacuum(RoborockCoordinatedEntityB01Q7, StateVacuumEntity):
         | VacuumEntityFeature.LOCATE
         | VacuumEntityFeature.STATE
         | VacuumEntityFeature.START
+        | VacuumEntityFeature.CLEAN_AREA
     )
     _attr_translation_key = DOMAIN
     _attr_name = None
@@ -525,6 +526,31 @@ class RoborockQ7Vacuum(RoborockCoordinatedEntityB01Q7, StateVacuumEntity):
                 translation_placeholders={
                     "command": "set_fan_speed",
                 },
+            ) from err
+
+    @override
+    async def async_get_segments(self) -> list[Segment]:
+        """Get the rooms available in the current Q7 map."""
+        map_data = self.coordinator.api.map_content.map_data
+        if map_data is None or not map_data.rooms:
+            return []
+        return [
+            Segment(id=str(room.number), name=room.name)
+            for room in map_data.rooms.values()
+        ]
+
+    @override
+    async def async_clean_segments(self, segment_ids: list[str], **kwargs: Any) -> None:
+        """Clean the selected Q7 rooms."""
+        try:
+            await self.coordinator.api.clean_segments(
+                [int(segment_id) for segment_id in segment_ids]
+            )
+        except RoborockException as err:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="command_failed",
+                translation_placeholders={"command": "clean_segments"},
             ) from err
 
     @override
