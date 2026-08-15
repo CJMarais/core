@@ -356,7 +356,7 @@ def test_q7_map_card_attributes_bounds_room_outlines() -> None:
 
     attributes = _q7_map_card_attributes(map_data)
 
-    assert all(len(room["outline"]) == 32 for room in attributes["rooms"].values())
+    assert all(len(room["outline"]) == 20 for room in attributes["rooms"].values())
     assert len(json.dumps(attributes, separators=(",", ":"))) < 16384
     assert all(len(room["outline"]) == 200 for room in rooms.values())
 

@@ -41,7 +41,7 @@ PARALLEL_UPDATES = 0
 Q7_MAP_REFRESH_INTERVAL = timedelta(minutes=1)
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 Q7_MAP_CARD_ATTRIBUTES = ("calibration_points", "rooms")
-Q7_MAP_CARD_MAX_OUTLINE_POINTS = 32
+Q7_MAP_CARD_MAX_OUTLINE_POINTS = 20
 
 
 async def async_setup_entry(
