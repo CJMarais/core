@@ -347,6 +347,29 @@ async def test_q7_map_image_updates_after_interval(
     assert hass.states.get(Q7_MAP_ENTITY_ID).state != previous_state
 
 
+async def test_q7_map_image_updates_from_coordinator(
+    hass: HomeAssistant,
+    setup_entry: MockConfigEntry,
+    fake_q7_vacuum: FakeDevice,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Test a coordinator update refreshes a changed Q7 map after the interval."""
+    assert fake_q7_vacuum.b01_q7_properties is not None
+    map_content = fake_q7_vacuum.b01_q7_properties.map_content
+    state = hass.states.get(Q7_MAP_ENTITY_ID)
+    assert state is not None
+    previous_state = state.state
+    map_content.image_content = Q7_MAP_IMAGE_UPDATED
+    freezer.tick(timedelta(minutes=1))
+
+    coordinator = setup_entry.runtime_data.b01_q7[0]
+    coordinator.async_set_updated_data(coordinator.data)
+    await hass.async_block_till_done()
+
+    assert map_content.refresh.await_count == 2
+    assert hass.states.get(Q7_MAP_ENTITY_ID).state != previous_state
+
+
 @pytest.mark.parametrize("invalid_image", [None, b"", b"not a png"])
 async def test_q7_map_image_rejects_invalid_content(
     hass: HomeAssistant,

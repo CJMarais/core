@@ -209,6 +209,16 @@ class RoborockMapQ7(RoborockCoordinatedEntityB01Q7, ImageEntity):
         await super().async_added_to_hass()
         await self._async_refresh_map()
 
+    @callback
+    @override
+    def _handle_coordinator_update(self) -> None:
+        """Refresh the map at most once per interval on coordinator updates."""
+        super()._handle_coordinator_update()
+        if self._refresh_due() and not self._refresh_lock.locked():
+            self.hass.async_create_task(
+                self._async_refresh_map(), name=f"Refresh {self.entity_id} map"
+            )
+
     def _refresh_due(self) -> bool:
         """Return whether another map request may be attempted."""
         return self._last_refresh_attempt is None or (
