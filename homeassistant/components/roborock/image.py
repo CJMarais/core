@@ -1,7 +1,7 @@
 """Support for Roborock image."""
 
 import asyncio
-from collections.abc import Mapping
+from collections.abc import Mapping, MutableMapping
 from copy import deepcopy
 from datetime import datetime, timedelta
 import logging
@@ -41,6 +41,7 @@ PARALLEL_UPDATES = 0
 Q7_MAP_REFRESH_INTERVAL = timedelta(minutes=1)
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 Q7_MAP_CARD_ATTRIBUTES = ("calibration_points", "rooms")
+Q7_MAP_CARD_MAX_OUTLINE_POINTS = 32
 
 
 async def async_setup_entry(
@@ -290,11 +291,30 @@ def _q7_map_card_attributes(map_data: Any) -> dict[str, Any]:
     additional_parameters = getattr(map_data, "additional_parameters", None)
     if not isinstance(additional_parameters, Mapping):
         return {}
-    return {
+    attributes = {
         key: deepcopy(additional_parameters[key])
         for key in Q7_MAP_CARD_ATTRIBUTES
         if key in additional_parameters
     }
+    rooms = attributes.get("rooms")
+    if isinstance(rooms, Mapping):
+        for room in rooms.values():
+            if not isinstance(room, MutableMapping):
+                continue
+            outline = room.get("outline")
+            if (
+                isinstance(outline, list)
+                and len(outline) > Q7_MAP_CARD_MAX_OUTLINE_POINTS
+            ):
+                room["outline"] = [
+                    outline[
+                        index
+                        * (len(outline) - 1)
+                        // (Q7_MAP_CARD_MAX_OUTLINE_POINTS - 1)
+                    ]
+                    for index in range(Q7_MAP_CARD_MAX_OUTLINE_POINTS)
+                ]
+    return attributes
 
 
 class RoborockMapQ10(RoborockCoordinatedEntityB01Q10, ImageEntity):

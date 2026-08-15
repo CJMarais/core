@@ -3,7 +3,9 @@
 import copy
 from datetime import timedelta
 from http import HTTPStatus
+import json
 import logging
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from freezegun.api import FrozenDateTimeFactory
@@ -13,6 +15,7 @@ from roborock.data import CombinedMapInfo, RoborockStateCode
 from roborock.devices.traits.v1.map_content import MapContent
 
 from homeassistant.components.roborock.const import V1_LOCAL_NOT_CLEANING_INTERVAL
+from homeassistant.components.roborock.image import _q7_map_card_attributes
 from homeassistant.const import STATE_UNAVAILABLE, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
@@ -336,6 +339,26 @@ async def test_q7_map_image_updates_map_card_attributes(
     assert state is not None
     assert state.state == previous_state
     assert state.attributes["rooms"][42]["name"] == "Dining"
+
+
+def test_q7_map_card_attributes_bounds_room_outlines() -> None:
+    """Test oversized room outlines are bounded before entering HA state."""
+    rooms = {
+        room_id: {
+            "name": f"Room {room_id}",
+            "outline": [[index * 50, room_id * 50] for index in range(200)],
+        }
+        for room_id in range(1, 13)
+    }
+    map_data = SimpleNamespace(
+        additional_parameters={"calibration_points": [{}, {}, {}], "rooms": rooms}
+    )
+
+    attributes = _q7_map_card_attributes(map_data)
+
+    assert all(len(room["outline"]) == 32 for room in attributes["rooms"].values())
+    assert len(json.dumps(attributes, separators=(",", ":"))) < 16384
+    assert all(len(room["outline"]) == 200 for room in rooms.values())
 
 
 async def test_q7_map_image_refresh_is_throttled(
