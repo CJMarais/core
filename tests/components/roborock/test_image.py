@@ -11,7 +11,7 @@ from unittest.mock import patch
 from freezegun.api import FrozenDateTimeFactory
 import pytest
 from roborock import MultiMapsList, RoborockException
-from roborock.data import CombinedMapInfo, RoborockStateCode
+from roborock.data import CombinedMapInfo, RoborockStateCode, WorkStatusMapping
 from roborock.devices.traits.v1.map_content import MapContent
 
 from homeassistant.components.roborock.const import V1_LOCAL_NOT_CLEANING_INTERVAL
@@ -425,6 +425,57 @@ async def test_q7_map_image_updates_from_coordinator(
 
     assert map_content.refresh.await_count == 2
     assert hass.states.get(Q7_MAP_ENTITY_ID).state != previous_state
+
+
+@pytest.mark.parametrize(
+    ("status", "expected_image"),
+    [
+        pytest.param(
+            WorkStatusMapping.SWEEP_MOPING,
+            Q7_MAP_IMAGE_UPDATED,
+            id="preserve-live-progress-while-cleaning",
+        ),
+        pytest.param(
+            WorkStatusMapping.CHARGING,
+            b"\x89PNG\r\n\x1a\nq7-baseline",
+            id="accept-baseline-after-cleaning",
+        ),
+    ],
+)
+async def test_q7_map_image_handles_baseline_frame_by_cleaning_status(
+    hass: HomeAssistant,
+    setup_entry: MockConfigEntry,
+    hass_client: ClientSessionGenerator,
+    fake_q7_vacuum: FakeDevice,
+    freezer: FrozenDateTimeFactory,
+    status: WorkStatusMapping,
+    expected_image: bytes,
+) -> None:
+    """Test baseline frame handling follows the current cleaning status."""
+    assert fake_q7_vacuum.b01_q7_properties is not None
+    api = fake_q7_vacuum.b01_q7_properties
+    map_content = api.map_content
+    coordinator = setup_entry.runtime_data.b01_q7[0]
+    client = await hass_client()
+
+    map_content.image_content = Q7_MAP_IMAGE_UPDATED
+    map_content.map_data.path = SimpleNamespace(length=2)
+    map_content.map_data.vacuum_position = SimpleNamespace(x=1, y=2)
+    freezer.tick(timedelta(minutes=1))
+    coordinator.async_set_updated_data(coordinator.data)
+    await hass.async_block_till_done()
+
+    baseline_image = b"\x89PNG\r\n\x1a\nq7-baseline"
+    map_content.image_content = baseline_image
+    map_content.map_data.path = None
+    map_content.map_data.vacuum_position = None
+    api._props_data.status = status
+    freezer.tick(timedelta(minutes=1))
+    coordinator.async_set_updated_data(api._props_data)
+    await hass.async_block_till_done()
+
+    resp = await client.get(f"/api/image_proxy/{Q7_MAP_ENTITY_ID}")
+    assert await resp.read() == expected_image
 
 
 @pytest.mark.parametrize("invalid_image", [None, b"", b"not a png"])

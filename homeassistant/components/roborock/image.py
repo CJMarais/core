@@ -8,6 +8,7 @@ import logging
 from typing import Any, override
 
 from roborock import RoborockException
+from roborock.data import WorkStatusMapping
 from roborock.devices.traits.v1.home import HomeTrait
 from roborock.devices.traits.v1.map_content import MapContent
 
@@ -42,6 +43,13 @@ Q7_MAP_REFRESH_INTERVAL = timedelta(minutes=1)
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 Q7_MAP_CARD_ATTRIBUTES = ("calibration_points", "rooms")
 Q7_MAP_CARD_MAX_OUTLINE_POINTS = 20
+Q7_CLEANING_STATUSES = frozenset(
+    (
+        WorkStatusMapping.SWEEP_MOPING,
+        WorkStatusMapping.SWEEP_MOPING_2,
+        WorkStatusMapping.MOPING,
+    )
+)
 
 
 async def async_setup_entry(
@@ -199,6 +207,7 @@ class RoborockMapQ7(RoborockCoordinatedEntityB01Q7, ImageEntity):
         ImageEntity.__init__(self, coordinator.hass)
         self._cached_map: bytes | None = None
         self._cached_map_attributes: dict[str, Any] = {}
+        self._cached_map_has_live_progress = False
         self._last_refresh_attempt: datetime | None = None
         self._refresh_lock = asyncio.Lock()
 
@@ -263,6 +272,17 @@ class RoborockMapQ7(RoborockCoordinatedEntityB01Q7, ImageEntity):
             ):
                 _LOGGER.warning("Ignoring invalid PNG returned for Q7 map")
                 return
+            map_has_live_progress = _q7_map_has_live_progress(
+                map_content_trait.map_data
+            )
+            if (
+                self._cached_map_has_live_progress
+                and not map_has_live_progress
+                and self.coordinator.data is not None
+                and self.coordinator.data.status in Q7_CLEANING_STATUSES
+            ):
+                _LOGGER.debug("Ignoring Q7 map without live progress while cleaning")
+                return
             map_attributes = _q7_map_card_attributes(map_content_trait.map_data)
             image_changed = image_content != self._cached_map
             attributes_changed = map_attributes != self._cached_map_attributes
@@ -270,6 +290,7 @@ class RoborockMapQ7(RoborockCoordinatedEntityB01Q7, ImageEntity):
                 return
             self._cached_map = image_content
             self._cached_map_attributes = map_attributes
+            self._cached_map_has_live_progress = map_has_live_progress
             if image_changed:
                 self._attr_image_last_updated = dt_util.utcnow()
             self.async_write_ha_state()
@@ -284,6 +305,15 @@ class RoborockMapQ7(RoborockCoordinatedEntityB01Q7, ImageEntity):
                 self._async_refresh_map(), name=f"Refresh {self.entity_id} map"
             )
         return self._cached_map
+
+
+def _q7_map_has_live_progress(map_data: Any) -> bool:
+    """Return whether a Q7 map contains both a cleaning path and robot position."""
+    return (
+        map_data is not None
+        and getattr(map_data, "path", None) is not None
+        and getattr(map_data, "vacuum_position", None) is not None
+    )
 
 
 def _q7_map_card_attributes(map_data: Any) -> dict[str, Any]:
