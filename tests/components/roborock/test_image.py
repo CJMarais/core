@@ -409,14 +409,18 @@ async def test_q7_map_image_updates_from_coordinator(
     setup_entry: MockConfigEntry,
     fake_q7_vacuum: FakeDevice,
     freezer: FrozenDateTimeFactory,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Test a coordinator update refreshes a changed Q7 map after the interval."""
+    caplog.set_level(logging.DEBUG, logger="homeassistant.components.roborock.image")
     assert fake_q7_vacuum.b01_q7_properties is not None
     map_content = fake_q7_vacuum.b01_q7_properties.map_content
     state = hass.states.get(Q7_MAP_ENTITY_ID)
     assert state is not None
     previous_state = state.state
     map_content.image_content = Q7_MAP_IMAGE_UPDATED
+    map_content.map_data.path = SimpleNamespace(length=7)
+    map_content.map_data.vacuum_position = SimpleNamespace(x=1, y=2)
     freezer.tick(timedelta(minutes=1))
 
     coordinator = setup_entry.runtime_data.b01_q7[0]
@@ -425,6 +429,34 @@ async def test_q7_map_image_updates_from_coordinator(
 
     assert map_content.refresh.await_count == 2
     assert hass.states.get(Q7_MAP_ENTITY_ID).state != previous_state
+    assert "Q7 map update result:" in caplog.text
+    assert "image_changed=True" in caplog.text
+    assert "has_robot_position=True" in caplog.text
+    assert "has_path=True" in caplog.text
+    assert "path_length=7" in caplog.text
+
+
+async def test_q7_map_image_applies_live_trait_push_immediately(
+    hass: HomeAssistant,
+    setup_entry: MockConfigEntry,
+    hass_client: ClientSessionGenerator,
+    fake_q7_vacuum: FakeDevice,
+) -> None:
+    """A decoded library push updates the image without waiting for polling."""
+    assert fake_q7_vacuum.b01_q7_properties is not None
+    map_content = fake_q7_vacuum.b01_q7_properties.map_content
+    client = await hass_client()
+    callback = map_content.add_update_listener.call_args.args[0]
+
+    live_image = b"\x89PNG\r\n\x1a\nq7-live-push"
+    map_content.image_content = live_image
+    map_content.map_data.path = SimpleNamespace(point_length=12)
+    map_content.map_data.vacuum_position = SimpleNamespace(x=1, y=2)
+    callback()
+    await hass.async_block_till_done()
+
+    resp = await client.get(f"/api/image_proxy/{Q7_MAP_ENTITY_ID}")
+    assert await resp.read() == live_image
 
 
 @pytest.mark.parametrize(
@@ -476,6 +508,47 @@ async def test_q7_map_image_handles_baseline_frame_by_cleaning_status(
 
     resp = await client.get(f"/api/image_proxy/{Q7_MAP_ENTITY_ID}")
     assert await resp.read() == expected_image
+
+
+async def test_q7_map_image_starts_new_cleaning_session_without_stale_progress(
+    hass: HomeAssistant,
+    setup_entry: MockConfigEntry,
+    hass_client: ClientSessionGenerator,
+    fake_q7_vacuum: FakeDevice,
+) -> None:
+    """Test a new cleaning session replaces progress retained from the last run."""
+    assert fake_q7_vacuum.b01_q7_properties is not None
+    api = fake_q7_vacuum.b01_q7_properties
+    map_content = api.map_content
+    coordinator = setup_entry.runtime_data.b01_q7[0]
+    client = await hass_client()
+
+    previous_progress = b"\x89PNG\r\n\x1a\nq7-previous-progress"
+    map_content.image_content = previous_progress
+    map_content.map_data.path = SimpleNamespace(length=2)
+    map_content.map_data.vacuum_position = SimpleNamespace(x=1, y=2)
+    api._props_data.status = WorkStatusMapping.SWEEP_MOPING
+    coordinator.async_set_updated_data(api._props_data)
+    await hass.async_block_till_done()
+
+    resp = await client.get(f"/api/image_proxy/{Q7_MAP_ENTITY_ID}")
+    assert await resp.read() == previous_progress
+
+    api._props_data.status = WorkStatusMapping.CHARGING
+    coordinator.async_set_updated_data(api._props_data)
+    await hass.async_block_till_done()
+
+    new_session_baseline = b"\x89PNG\r\n\x1a\nq7-new-session-baseline"
+    map_content.image_content = new_session_baseline
+    map_content.map_data.path = None
+    map_content.map_data.vacuum_position = None
+    api._props_data.status = WorkStatusMapping.SWEEP_MOPING
+    coordinator.async_set_updated_data(api._props_data)
+    await hass.async_block_till_done()
+
+    resp = await client.get(f"/api/image_proxy/{Q7_MAP_ENTITY_ID}")
+    assert await resp.read() == new_session_baseline
+    assert map_content.reset_live_progress_session.call_count == 2
 
 
 @pytest.mark.parametrize("invalid_image", [None, b"", b"not a png"])

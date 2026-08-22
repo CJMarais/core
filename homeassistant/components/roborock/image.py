@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import Mapping, MutableMapping
 from copy import deepcopy
 from datetime import datetime, timedelta
+from hashlib import sha256
 import logging
 from typing import Any, override
 
@@ -209,6 +210,10 @@ class RoborockMapQ7(RoborockCoordinatedEntityB01Q7, ImageEntity):
         self._cached_map_attributes: dict[str, Any] = {}
         self._cached_map_has_live_progress = False
         self._last_refresh_attempt: datetime | None = None
+        self._was_cleaning = (
+            coordinator.data is not None
+            and coordinator.data.status in Q7_CLEANING_STATUSES
+        )
         self._refresh_lock = asyncio.Lock()
 
     @property
@@ -227,13 +232,45 @@ class RoborockMapQ7(RoborockCoordinatedEntityB01Q7, ImageEntity):
     async def async_added_to_hass(self) -> None:
         """Fetch the first map without failing platform setup on map errors."""
         await super().async_added_to_hass()
+        map_content_trait = getattr(self.coordinator.api, "map_content", None)
+        if map_content_trait is not None:
+            self.async_on_remove(
+                map_content_trait.add_update_listener(self._handle_map_content_update)
+            )
         await self._async_refresh_map()
+
+    @callback
+    def _handle_map_content_update(self) -> None:
+        """Apply a decoded Q7 live-map push immediately."""
+        map_content_trait = getattr(self.coordinator.api, "map_content", None)
+        if map_content_trait is not None and self._update_cached_map_from_trait(
+            map_content_trait
+        ):
+            self.async_write_ha_state()
 
     @callback
     @override
     def _handle_coordinator_update(self) -> None:
         """Refresh the map at most once per interval on coordinator updates."""
         super()._handle_coordinator_update()
+        is_cleaning = (
+            self.coordinator.data is not None
+            and self.coordinator.data.status in Q7_CLEANING_STATUSES
+        )
+        if is_cleaning and not self._was_cleaning:
+            # Progress belongs to the previous cleaning session. Permit the first
+            # valid frame of this session to replace it, even if the new path has
+            # not appeared yet, and refresh immediately rather than waiting for
+            # the normal map interval.
+            self._cached_map_has_live_progress = False
+            self._last_refresh_attempt = None
+            map_content_trait = getattr(self.coordinator.api, "map_content", None)
+            reset_live_progress = getattr(
+                map_content_trait, "reset_live_progress_session", None
+            )
+            if callable(reset_live_progress):
+                reset_live_progress()
+        self._was_cleaning = is_cleaning
         if self._refresh_due() and not self._refresh_lock.locked():
             self.hass.async_create_task(
                 self._async_refresh_map(), name=f"Refresh {self.entity_id} map"
@@ -266,34 +303,51 @@ class RoborockMapQ7(RoborockCoordinatedEntityB01Q7, ImageEntity):
                 _LOGGER.debug("Failed to refresh Q7 map: %s", err)
                 return
 
-            image_content = map_content_trait.image_content
-            if not isinstance(image_content, bytes) or not image_content.startswith(
-                PNG_MAGIC
-            ):
-                _LOGGER.warning("Ignoring invalid PNG returned for Q7 map")
-                return
-            map_has_live_progress = _q7_map_has_live_progress(
-                map_content_trait.map_data
-            )
-            if (
-                self._cached_map_has_live_progress
-                and not map_has_live_progress
-                and self.coordinator.data is not None
-                and self.coordinator.data.status in Q7_CLEANING_STATUSES
-            ):
-                _LOGGER.debug("Ignoring Q7 map without live progress while cleaning")
-                return
-            map_attributes = _q7_map_card_attributes(map_content_trait.map_data)
-            image_changed = image_content != self._cached_map
-            attributes_changed = map_attributes != self._cached_map_attributes
-            if not image_changed and not attributes_changed:
-                return
-            self._cached_map = image_content
-            self._cached_map_attributes = map_attributes
-            self._cached_map_has_live_progress = map_has_live_progress
-            if image_changed:
-                self._attr_image_last_updated = dt_util.utcnow()
-            self.async_write_ha_state()
+            if self._update_cached_map_from_trait(map_content_trait):
+                self.async_write_ha_state()
+
+    def _update_cached_map_from_trait(self, map_content_trait: Any) -> bool:
+        """Apply the current Q7 map trait state if it advances the image."""
+        image_content = map_content_trait.image_content
+        if not isinstance(image_content, bytes) or not image_content.startswith(
+            PNG_MAGIC
+        ):
+            _LOGGER.warning("Ignoring invalid PNG returned for Q7 map")
+            return False
+        map_data = map_content_trait.map_data
+        map_has_live_progress = _q7_map_has_live_progress(map_data)
+        path = None if map_data is None else map_data.path
+        image_changed = image_content != self._cached_map
+        _LOGGER.debug(
+            "Q7 map update result: status=%s image_hash=%s image_changed=%s "
+            "has_robot_position=%s has_path=%s path_length=%s",
+            None if self.coordinator.data is None else self.coordinator.data.status,
+            sha256(image_content).hexdigest()[:12],
+            image_changed,
+            map_data is not None and map_data.vacuum_position is not None,
+            path is not None,
+            None
+            if path is None
+            else getattr(path, "point_length", getattr(path, "length", None)),
+        )
+        if (
+            self._cached_map_has_live_progress
+            and not map_has_live_progress
+            and self.coordinator.data is not None
+            and self.coordinator.data.status in Q7_CLEANING_STATUSES
+        ):
+            _LOGGER.debug("Ignoring Q7 map without live progress while cleaning")
+            return False
+        map_attributes = _q7_map_card_attributes(map_data)
+        attributes_changed = map_attributes != self._cached_map_attributes
+        if not image_changed and not attributes_changed:
+            return False
+        self._cached_map = image_content
+        self._cached_map_attributes = map_attributes
+        self._cached_map_has_live_progress = map_has_live_progress
+        if image_changed:
+            self._attr_image_last_updated = dt_util.utcnow()
+        return True
 
     @override
     async def async_image(self) -> bytes | None:
