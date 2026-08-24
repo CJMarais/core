@@ -459,6 +459,41 @@ async def test_q7_map_image_applies_live_trait_push_immediately(
     assert await resp.read() == live_image
 
 
+async def test_q7_delayed_cleaning_status_does_not_disarm_live_progress(
+    hass: HomeAssistant,
+    setup_entry: MockConfigEntry,
+    hass_client: ClientSessionGenerator,
+    fake_q7_vacuum: FakeDevice,
+) -> None:
+    """A live push preceding the status transition survives the next baseline."""
+    assert fake_q7_vacuum.b01_q7_properties is not None
+    api = fake_q7_vacuum.b01_q7_properties
+    map_content = api.map_content
+    coordinator = setup_entry.runtime_data.b01_q7[0]
+    client = await hass_client()
+    callback = map_content.add_update_listener.call_args.args[0]
+
+    live_image = b"\x89PNG\r\n\x1a\nq7-live-before-status"
+    map_content.image_content = live_image
+    map_content.map_data.path = SimpleNamespace(point_length=12)
+    map_content.map_data.vacuum_position = SimpleNamespace(x=1, y=2)
+    callback()
+
+    api._props_data.status = WorkStatusMapping.SWEEP_MOPING
+    coordinator.async_set_updated_data(api._props_data)
+    await hass.async_block_till_done()
+
+    map_content.image_content = b"\x89PNG\r\n\x1a\nq7-static-after-status"
+    map_content.map_data.path = None
+    map_content.map_data.vacuum_position = None
+    callback()
+    await hass.async_block_till_done()
+
+    resp = await client.get(f"/api/image_proxy/{Q7_MAP_ENTITY_ID}")
+    assert await resp.read() == live_image
+    map_content.reset_live_progress_session.assert_not_called()
+
+
 @pytest.mark.parametrize(
     ("status", "expected_image"),
     [
@@ -548,7 +583,7 @@ async def test_q7_map_image_starts_new_cleaning_session_without_stale_progress(
 
     resp = await client.get(f"/api/image_proxy/{Q7_MAP_ENTITY_ID}")
     assert await resp.read() == new_session_baseline
-    assert map_content.reset_live_progress_session.call_count == 2
+    map_content.reset_live_progress_session.assert_called_once_with()
 
 
 @pytest.mark.parametrize("invalid_image", [None, b"", b"not a png"])

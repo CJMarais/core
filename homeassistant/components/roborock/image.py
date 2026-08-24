@@ -258,12 +258,15 @@ class RoborockMapQ7(RoborockCoordinatedEntityB01Q7, ImageEntity):
             and self.coordinator.data.status in Q7_CLEANING_STATUSES
         )
         if is_cleaning and not self._was_cleaning:
-            # Progress belongs to the previous cleaning session. Permit the first
-            # valid frame of this session to replace it, even if the new path has
-            # not appeared yet, and refresh immediately rather than waiting for
-            # the normal map interval.
-            self._cached_map_has_live_progress = False
+            # A live push can arrive before the coordinator observes the status
+            # transition. Do not clear progress protection here or the next static
+            # poll could briefly replace that already-current live frame.
             self._last_refresh_attempt = None
+        elif not is_cleaning and self._was_cleaning:
+            # Release progress protection as the prior session ends. A later static
+            # baseline may now replace its path, and the next session's first live
+            # push will re-arm protection without a start-transition race.
+            self._cached_map_has_live_progress = False
             map_content_trait = getattr(self.coordinator.api, "map_content", None)
             reset_live_progress = getattr(
                 map_content_trait, "reset_live_progress_session", None
